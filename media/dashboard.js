@@ -6,7 +6,7 @@
   let pinnedGpuUuid = typeof persistedState.pinnedGpuUuid === 'string'
     ? persistedState.pinnedGpuUuid
     : undefined;
-  let state = { gpus: [], histories: {}, system: undefined, error: undefined };
+  let state = { gpus: [], system: undefined, error: undefined };
 
   function fmtGiB(mib) {
     return Number.isFinite(mib) ? (mib / 1024).toFixed(1) : 'N/A';
@@ -98,38 +98,6 @@
     return c;
   }
 
-  function chart(history, index) {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', 'chart');
-    svg.setAttribute('viewBox', '0 0 300 90');
-    svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'GPU ' + index + ' utilization history');
-
-    [22.5, 45, 67.5].forEach(y => {
-      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-      line.setAttribute('x1', '0');
-      line.setAttribute('x2', '300');
-      line.setAttribute('y1', String(y));
-      line.setAttribute('y2', String(y));
-      line.setAttribute('class', 'chart-grid');
-      svg.append(line);
-    });
-
-    if (!history || history.length < 2) return svg;
-
-    const pts = history.map((s, i) => {
-      const x = i * 300 / Math.max(1, history.length - 1);
-      const y = 86 - clamp(s.utilization) * 0.82;
-      return x.toFixed(1) + ',' + y.toFixed(1);
-    }).join(' ');
-
-    const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-    poly.setAttribute('points', pts);
-    poly.setAttribute('class', 'chart-line');
-    svg.append(poly);
-    return svg;
-  }
-
   function pinButton(gpu) {
     const pinned = pinnedGpuUuid === gpu.uuid;
     const button = el('button', 'pin-button' + (pinned ? ' pinned' : ''));
@@ -184,14 +152,6 @@
     );
     panel.append(grid);
 
-    const hSec = el('div', 'section');
-    hSec.append(
-      el('div', 'section-title', 'Utilization · recent history'),
-      chart(state.histories[gpu.uuid] || [], gpu.index)
-    );
-    panel.append(hSec);
-
-
     return panel;
   }
 
@@ -240,7 +200,6 @@
     if (!msg || msg.type !== 'gpu-update') return;
     state = {
       gpus: Array.isArray(msg.gpus) ? msg.gpus : [],
-      histories: msg.histories || {},
       system: msg.system,
       error: msg.error
     };
