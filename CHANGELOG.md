@@ -2,6 +2,32 @@
 
 All notable changes to NVIDIA GPU Scope are documented in this file.
 
+## Orca Plugin 0.3.2
+
+- Made Orca CLI discovery cross-platform for remote workspace resolution: bundled `orca.exe` or `orca` on Windows, `orca` on macOS, and `orca`/`orca-ide` on Linux, with `ORCA_CLI_COMMAND` as an override.
+- Updated installation and packaging documentation with Windows PowerShell, macOS, and Linux commands.
+
+## Orca Plugin 0.3.1
+
+- Added host CPU and RAM usage to the Orca status bar text and tooltip.
+- Showed per-GPU VRAM separately for multi-GPU systems on the status bar instead of summing cards together.
+- Compactly formatted status bar numbers to keep the item short.
+
+## Orca Plugin 0.3.0
+
+- Added a top status bar item synced with the panel; hovering shows per-GPU utilization, VRAM, temperature, and power, and clicking it refreshes immediately.
+- Added the `NVIDIA GPU Scope: Refresh` command used by the status bar item.
+- Kept the status bar updating while the plugin is enabled, even with the panel closed, using one shared background poller for the status bar and panel.
+
+## Orca Plugin 0.2.0
+
+- Added a native Orca plugin in `orca-plugin/` with a `GPU Scope` sidebar panel and trusted worker.
+- Added local NVIDIA GPU, host CPU, and memory monitoring using `nvidia-smi`.
+- Added remote monitoring that follows the focused Orca workspace: SSH targets and paired Remote Orca Server workspaces query the remote host over a persistent SSH session and show the active source label.
+- Added GPU pinning, manual refresh, error retention on failed queries, and `refreshInterval`, `nvidiaSmiPath`, `remoteNvidiaSmiPath`, and `queryTimeout` settings.
+- Restored Windows variables such as `ProgramFiles` for the worker's `nvidia-smi` child process so NVML initializes inside Orca.
+- Requested `settings:own` and `workspace:read` access.
+
 ## 1.1.1
 
 - Reported the actual `nvidia-smi` failure text instead of a bare `Command failed` message.

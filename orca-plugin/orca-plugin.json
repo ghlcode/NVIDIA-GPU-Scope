@@ -1,0 +1,83 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "nvidia-gpu-scope",
+  "name": "NVIDIA GPU Scope",
+  "version": "0.3.2",
+  "description": "Real-time NVIDIA GPU, CPU, and memory monitoring for local and remote SSH Orca workspaces, with a sidebar panel and synced status bar item.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "nvidia-gpu-scope",
+        "title": "GPU Scope",
+        "icon": "gauge",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "nvidia-gpu-scope.refresh",
+        "title": "NVIDIA GPU Scope: Refresh"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "gpu-scope-status",
+        "text": "GPU ...",
+        "icon": "gauge",
+        "tone": "neutral",
+        "tooltip": "NVIDIA GPU Scope: starting...",
+        "command": "nvidia-gpu-scope.refresh"
+      }
+    ],
+    "settings": [
+      {
+        "key": "refreshInterval",
+        "title": "Refresh interval (ms)",
+        "description": "GPU polling interval in milliseconds.",
+        "type": "number",
+        "default": 1000,
+        "minimum": 500,
+        "maximum": 10000
+      },
+      {
+        "key": "nvidiaSmiPath",
+        "title": "nvidia-smi path",
+        "description": "Path to the nvidia-smi executable on the Orca host.",
+        "type": "string",
+        "default": "nvidia-smi"
+      },
+      {
+        "key": "remoteNvidiaSmiPath",
+        "title": "Remote nvidia-smi path",
+        "description": "Path to nvidia-smi on remote SSH hosts. Defaults to nvidia-smi on the remote PATH.",
+        "type": "string",
+        "default": "nvidia-smi"
+      },
+      {
+        "key": "queryTimeout",
+        "title": "Query timeout (ms)",
+        "description": "Maximum time in milliseconds to wait for a single nvidia-smi query.",
+        "type": "number",
+        "default": 15000,
+        "minimum": 1000,
+        "maximum": 60000
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
+    }
+  ]
+}
