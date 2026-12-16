@@ -303,6 +303,10 @@ export class NvidiaProvider implements GpuProvider {
     const lower = detail.toLowerCase();
 
     if (outcome.spawnError) {
+      if (lower.includes("ehostdown") || lower.includes("host is down")) {
+        return "The host running the extension could not start nvidia-smi. Reconnect the Remote SSH, WSL, or container session if applicable, then confirm nvidia-smi runs in that same environment.";
+      }
+
       return 'Check the gpuScope.nvidiaSmiPath setting and set it to the full path of nvidia-smi.';
     }
 
