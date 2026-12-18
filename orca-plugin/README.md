@@ -9,7 +9,7 @@ A sidebar panel for [Orca](https://orca.dev) that shows live NVIDIA GPU metrics 
 - Multiple GPUs shown simultaneously
 - Pin any GPU to the top of the panel
 - Manual refresh button and configurable polling interval
-- Synced CPU/RAM and GPU summary in Orca's top status bar, updated even when the panel is closed; multi-GPU VRAM is shown per card, hover for details and click to refresh
+- Synced CPU/RAM and GPU progress bars in Orca's status bar, updated even when the panel is closed; hover for numeric details and click to refresh
 - Automatically switches between local and remote SSH hosts with the focused workspace, and shows which host is being monitored
 - No telemetry or external network requests
 

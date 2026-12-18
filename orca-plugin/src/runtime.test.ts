@@ -52,7 +52,7 @@ test('buildStatusBar shows a starting label before the first sample', () => {
 
 test('buildStatusBar summarizes local and remote GPU metrics with host usage', () => {
   const local = buildStatusBar(snapshot([gpu()]))
-  assert.equal(local.text, 'CPU 12% RAM 4/16G · GPU 24% 3.2/12G')
+  assert.equal(local.text, 'CPU ▋░░░░ RAM █▎░░░ · GPU █▎░░░ VRAM █▍░░░')
   assert.equal(local.icon, 'gauge')
   assert.equal(local.tone, 'neutral')
   assert.equal(
@@ -70,7 +70,7 @@ test('buildStatusBar summarizes local and remote GPU metrics with host usage', (
       }
     })
   )
-  assert.equal(remote.text, '26700 · CPU 12% RAM 4/16G · GPU 24% 3.2/12G')
+  assert.equal(remote.text, '26700 · CPU ▋░░░░ RAM █▎░░░ · GPU █▎░░░ VRAM █▍░░░')
   assert.ok(remote.tooltip.startsWith('NVIDIA GPU Scope — Remote 26700 · impro\nCPU 12%'))
 })
 
@@ -99,9 +99,10 @@ test('buildStatusBar keeps VRAM per card for multiple GPUs instead of summing', 
   )
   assert.equal(
     multi.text,
-    '26700 · CPU 12% RAM 4/16G · G0 10% 1/12G G1 85% 2/24G'
+    '26700 · CPU ▋░░░░ RAM █▎░░░ · G0 ▌░░░░ ▍░░░░ G1 ████▎ ▍░░░░'
   )
   assert.ok(!multi.text.includes('3/36G'))
+  assert.ok(!multi.text.includes('%'))
   assert.equal(multi.tone, 'warning')
   assert.equal(multi.icon, 'gauge')
 
@@ -109,9 +110,30 @@ test('buildStatusBar keeps VRAM per card for multiple GPUs instead of summing', 
   assert.equal(danger.tone, 'danger')
 })
 
+test('buildStatusBar clamps progress bars for extreme and empty values', () => {
+  const full = buildStatusBar(
+    snapshot([gpu({ utilization: 100, memoryUsedMiB: 12288, memoryTotalMiB: 12288 })], {
+      system: { ...system, cpuUsagePercent: 100, memoryUsagePercent: 100 }
+    })
+  )
+  assert.equal(full.text, 'CPU █████ RAM █████ · GPU █████ VRAM █████')
+
+  const empty = buildStatusBar(
+    snapshot([gpu({ utilization: -5, memoryUsedMiB: 0 })], {
+      system: { ...system, cpuUsagePercent: -5, memoryUsagePercent: 0 }
+    })
+  )
+  assert.equal(empty.text, 'CPU ░░░░░ RAM ░░░░░ · GPU ░░░░░ VRAM ░░░░░')
+
+  const zeroTotal = buildStatusBar(
+    snapshot([gpu({ utilization: 0, memoryUsedMiB: 1024, memoryTotalMiB: 0 })])
+  )
+  assert.equal(zeroTotal.text, 'CPU ▋░░░░ RAM █▎░░░ · GPU ░░░░░ VRAM ░░░░░')
+})
+
 test('buildStatusBar reports empty and error states with bounded lengths', () => {
   const noGpu = buildStatusBar(snapshot([]))
-  assert.equal(noGpu.text, 'CPU 12% RAM 4/16G · No GPU')
+  assert.equal(noGpu.text, 'CPU ▋░░░░ RAM █▎░░░ · No GPU')
   assert.equal(noGpu.tone, 'neutral')
   assert.match(noGpu.tooltip, /No NVIDIA GPU detected/)
   assert.match(noGpu.tooltip, /CPU 12% \(8 cores\) · RAM 4\.0\/16\.0 GB/)
@@ -122,7 +144,7 @@ test('buildStatusBar reports empty and error states with bounded lengths', () =>
       source: { kind: 'remote', label: 'Remote 26700 · impro', alias: '26700' }
     })
   )
-  assert.equal(error.text, '26700 · CPU 12% RAM 4/16G · GPU error')
+  assert.equal(error.text, '26700 · CPU ▋░░░░ RAM █▎░░░ · GPU error')
   assert.equal(error.icon, 'warning')
   assert.equal(error.tone, 'danger')
   assert.match(
@@ -142,7 +164,7 @@ test('buildStatusBar reports empty and error states with bounded lengths', () =>
   const retained = buildStatusBar(
     snapshot([gpu()], { error: 'timed out after 15000 ms' })
   )
-  assert.equal(retained.text, 'CPU 12% RAM 4/16G · GPU 24% 3.2/12G !')
+  assert.equal(retained.text, 'CPU ▋░░░░ RAM █▎░░░ · GPU █▎░░░ VRAM █▍░░░ !')
   assert.equal(retained.icon, 'warning')
   assert.equal(retained.tone, 'warning')
   assert.match(retained.tooltip, /Error: timed out after 15000 ms/)
@@ -177,7 +199,7 @@ test('ScopeRuntime caches the latest snapshot and syncs the status bar', async (
   assert.equal(calls, 1)
   assert.equal(first.gpus[0].utilization, 10)
   assert.equal(updates.length, 1)
-  assert.equal(updates[0].text, 'CPU 12% RAM 4/16G · GPU 10% 3.2/12G')
+  assert.equal(updates[0].text, 'CPU ▋░░░░ RAM █▎░░░ · GPU ▌░░░░ VRAM █▍░░░')
 
   // Panel polls reuse the cached snapshot while the background poller owns sampling.
   const cached = await runtime.snapshot()
@@ -254,7 +276,10 @@ test('ScopeRuntime keeps last metrics when the source throws and logs status fai
   const failed = await runtime.snapshot({ force: true })
   assert.equal(failed.error, 'workspace lookup failed')
   assert.equal(failed.gpus[0].utilization, 40)
-  assert.equal(updates[updates.length - 1].text, 'CPU 12% RAM 4/16G · GPU 40% 3.2/12G !')
+  assert.equal(
+    updates[updates.length - 1].text,
+    'CPU ▋░░░░ RAM █▎░░░ · GPU ██░░░ VRAM █▍░░░ !'
+  )
   assert.ok(logs.some((line) => line.includes('statusBar.update failed')))
   runtime.stop()
 })

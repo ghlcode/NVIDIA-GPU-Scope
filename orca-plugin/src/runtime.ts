@@ -26,6 +26,8 @@ const MAX_TEXT = 64
 const MAX_TOOLTIP = 256
 const MIN_INTERVAL_MS = 500
 const MAX_INTERVAL_MS = 10000
+const BAR_WIDTH = 5
+const BAR_EIGHTHS = ['', '▏', '▎', '▍', '▌', '▋', '▊', '▉']
 
 function cap(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`
@@ -39,17 +41,20 @@ function fmtGiB(mib: number): string {
   return (mib / 1024).toFixed(1)
 }
 
-function trimDecimal(value: number): string {
-  const fixed = value.toFixed(1)
-  return fixed.endsWith('.0') ? fixed.slice(0, -2) : fixed
+function clampPercent(value: number): number {
+  return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0))
 }
 
-function fmtShortMib(mib: number): string {
-  return trimDecimal(mib / 1024)
+function progressBar(percent: number): string {
+  const eighths = Math.round((clampPercent(percent) / 100) * BAR_WIDTH * 8)
+  const full = Math.floor(eighths / 8)
+  const partial = BAR_EIGHTHS[eighths % 8]
+  const empty = BAR_WIDTH - full - (partial ? 1 : 0)
+  return '█'.repeat(full) + partial + '░'.repeat(empty)
 }
 
-function fmtShortBytes(bytes: number): string {
-  return trimDecimal(bytes / 1073741824)
+function memoryPercent(gpu: GpuInfo): number {
+  return gpu.memoryTotalMiB > 0 ? (gpu.memoryUsedMiB / gpu.memoryTotalMiB) * 100 : 0
 }
 
 function gpuLine(gpu: GpuInfo): string {
@@ -76,7 +81,7 @@ function sourceAlias(source: ScopeSource | undefined): string | undefined {
 
 function hostSummary(system: SystemStats | undefined): string | undefined {
   if (!system) return undefined
-  return `CPU ${fmtPercent(system.cpuUsagePercent)} RAM ${fmtShortBytes(system.memoryUsedBytes)}/${fmtShortBytes(system.memoryTotalBytes)}G`
+  return `CPU ${progressBar(system.cpuUsagePercent)} RAM ${progressBar(system.memoryUsagePercent)}`
 }
 
 function hostLine(system: SystemStats | undefined): string | undefined {
@@ -129,13 +134,13 @@ export function buildStatusBar(snapshot: GpuScopeSnapshot | undefined): StatusBa
   let gpuText: string
   if (gpus.length === 1) {
     const gpu = gpus[0]
-    gpuText = `GPU ${fmtPercent(gpu.utilization)} ${fmtShortMib(gpu.memoryUsedMiB)}/${fmtShortMib(gpu.memoryTotalMiB)}G`
+    gpuText = `GPU ${progressBar(gpu.utilization)} VRAM ${progressBar(memoryPercent(gpu))}`
   } else {
     // Keep VRAM per GPU: summing different cards' capacity is misleading.
     gpuText = gpus
       .map(
         (gpu) =>
-          `G${gpu.index} ${fmtPercent(gpu.utilization)} ${fmtShortMib(gpu.memoryUsedMiB)}/${fmtShortMib(gpu.memoryTotalMiB)}G`
+          `G${gpu.index} ${progressBar(gpu.utilization)} ${progressBar(memoryPercent(gpu))}`
       )
       .join(' ')
   }
