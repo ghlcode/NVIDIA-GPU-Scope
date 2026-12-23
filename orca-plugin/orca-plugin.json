@@ -3,8 +3,9 @@
   "manifestVersion": 2,
   "id": "nvidia-gpu-scope",
   "name": "NVIDIA GPU Scope",
-  "version": "0.3.2",
-  "description": "Real-time NVIDIA GPU, CPU, and memory monitoring for local and remote SSH Orca workspaces, with a sidebar panel and synced status bar item.",
+  "version": "1.0.0",
+  "description": "Real-time NVIDIA GPU, CPU, and memory monitoring for Orca workspaces and additional SSH servers in one sidebar panel.",
+  "license": "MIT",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -23,6 +24,10 @@
     ],
     "commands": [
       {
+        "id": "nvidia-gpu-scope.open",
+        "title": "NVIDIA GPU Scope: Show Details"
+      },
+      {
         "id": "nvidia-gpu-scope.refresh",
         "title": "NVIDIA GPU Scope: Refresh"
       }
@@ -30,18 +35,27 @@
     "statusBarItems": [
       {
         "id": "gpu-scope-status",
-        "text": "GPU ...",
+        "text": "Local host",
         "icon": "gauge",
         "tone": "neutral",
         "tooltip": "NVIDIA GPU Scope: starting...",
-        "command": "nvidia-gpu-scope.refresh"
+        "command": "nvidia-gpu-scope.open"
       }
     ],
     "settings": [
       {
+        "key": "monitoredServers",
+        "title": "Monitored servers",
+        "description": "One SSH alias or [user@]host[:port] per line. Optionally prefix the destination with a display name and =. These servers are monitored alongside the focused workspace.",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "placeholder": "Training = ubuntu@192.0.2.10:2222\nlab-gpu"
+      },
+      {
         "key": "refreshInterval",
         "title": "Refresh interval (ms)",
-        "description": "GPU polling interval in milliseconds.",
+        "description": "Host and GPU polling interval in milliseconds.",
         "type": "number",
         "default": 1000,
         "minimum": 500,

@@ -9,6 +9,7 @@ import {
   type CommandRunner
 } from './nvidia'
 import { GpuService, parseSettings } from './service'
+import { ServerMonitor } from './servers'
 import type { GpuInfo, GpuScopeSnapshot, SystemStats } from './types'
 import * as main from './worker'
 
@@ -52,6 +53,102 @@ test('answers gpu.snapshot through the worker protocol', async () => {
   assert.equal(host.callsOf('statusBar.update').length, 1)
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
+})
+
+test('status bar command opens the live details panel independently of sampling', async () => {
+  const calls: string[][] = []
+  const source = { snapshot: async () => ({ gpus: [], refreshIntervalMs: 1000, timestamp: 42 }) }
+  const module = {
+    default: (orca: OrcaWorkerApi) =>
+      main.activateWith(orca, source, undefined, async (args) => {
+        calls.push([...args])
+        return {
+          plugins: [
+            { pluginKey: 'example.other', status: 'running', panels: [] },
+            { pluginKey: 'example.nvidia-gpu-scope', status: 'running', panels: [{ id: 'nvidia-gpu-scope' }] }
+          ]
+        }
+      })
+  }
+  const worker = await mountWorker(module, {
+    host: mockHost({ results: { 'statusBar.update': { ok: true } } })
+  })
+  try {
+    await worker.command('nvidia-gpu-scope.open')
+    assert.equal(worker.posts[0].event, 'gpu.details')
+    const first = await worker.request('gpu.snapshot', {})
+    assert.equal(first.detailsRequest, worker.posts[0].payload)
+    const next = await worker.request('gpu.snapshot', {})
+    assert.equal(next.detailsRequest, undefined)
+    assert.deepEqual(calls, [
+      ['plugin', 'list'],
+      ['plugin', 'open', 'example.nvidia-gpu-scope', '--panel', 'nvidia-gpu-scope']
+    ])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('returns configured server health alongside the focused workspace snapshot', async () => {
+  const servers = new ServerMonitor(() => ({
+    sample: async () => ({ gpus: [], system }),
+    stop: () => {}
+  }))
+  servers.configure({ monitoredServers: 'Build = ci@192.0.2.15:2200' })
+  const primary: GpuScopeSnapshot = {
+    gpus: [], system, refreshIntervalMs: 1000, timestamp: 42,
+    source: { kind: 'local', label: 'Local host' }
+  }
+  const module = {
+    default: (orca: OrcaWorkerApi) =>
+      main.activateWith(orca, { snapshot: async () => primary }, servers),
+    deactivate: () => { servers.dispose(); main.deactivate() }
+  }
+  const worker = await mountWorker(module, {
+    host: mockHost({ results: { 'statusBar.update': { ok: true } } })
+  })
+  try {
+    const current = await worker.request('gpu.snapshot', { force: true })
+    assert.deepEqual(current.source, primary.source)
+    assert.equal(current.servers?.hosts[0].name, 'Build')
+    assert.equal(current.servers?.hosts[0].status, 'online')
+    assert.deepEqual(current.servers?.hosts[0].system, system)
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+  }
+})
+
+test('clicking Local host in an SSH workspace includes the local readings without polling twice', async () => {
+  const servers = new ServerMonitor()
+  servers.configure({})
+  const remote: GpuScopeSnapshot = {
+    source: { kind: 'remote', label: 'Remote lab', alias: 'lab' },
+    gpus: [], error: undefined, refreshIntervalMs: 1000, timestamp: 42
+  }
+  let samples = 0
+  const local = { snapshot: async () => {
+    samples++
+    return { gpus: [], system, refreshIntervalMs: 1000, timestamp: 42 }
+  } }
+  const worker = await mountWorker({
+    default: (orca: OrcaWorkerApi) =>
+      main.activateWith(orca, { snapshot: async () => remote }, servers, undefined, local),
+    deactivate: () => { servers.dispose(); main.deactivate() }
+  }, { host: mockHost({ results: { 'statusBar.update': { ok: true } } }) })
+  try {
+    const response = await worker.request('gpu.snapshot', {})
+    assert.deepEqual(response.source, remote.source)
+    assert.equal('error' in response, false)
+    assert.equal(response.servers?.hosts[0].id, 'local')
+    assert.deepEqual(response.servers?.hosts[0].system, system)
+    const next = await worker.request('gpu.snapshot', {})
+    assert.equal(next.servers?.hosts.length, 1)
+    assert.equal(samples, 1)
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+  }
 })
 
 test('parses nvidia-smi CSV with quoted commas and numeric fallbacks', () => {

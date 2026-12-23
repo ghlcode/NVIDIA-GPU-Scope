@@ -10,17 +10,27 @@ import {
   plugin,
   Progress,
   read,
+  RelativeTime,
   Row,
   Separator,
   set,
+  settings,
   Spinner,
   Stack,
   Text,
-  update,
   type PanelContext,
   type Tone
 } from 'orca'
-import type { GpuInfo, GpuScopeSnapshot, SystemStats } from './types'
+import {
+  shortGpuName,
+  workspaceHostId,
+  type GpuInfo,
+  type GpuScopeSnapshot,
+  type ServerOverview,
+  type ServerSnapshot,
+  type StatusPin,
+  type SystemStats
+} from './types'
 
 /** Latest answer from the worker; null until the first one arrives. */
 const snapshot = atom<GpuScopeSnapshot | null>('snapshot', null)
@@ -28,6 +38,10 @@ const snapshot = atom<GpuScopeSnapshot | null>('snapshot', null)
 const requestError = atom<string | null>('requestError', null)
 /** Pinned GPU UUID, kept across panel runs. */
 const pinnedGpuUuid = atom<string | null>('pinnedGpuUuid', null, { persist: 'plugin' })
+const activePin = atom<StatusPin | null>('activePin', null)
+const savingPin = atom('savingPin', false)
+const pinError = atom<string | null>('pinError', null)
+const expanded = atom('expanded', false)
 
 let triggerRefresh: (() => void) | undefined
 
@@ -43,12 +57,15 @@ function fmtNumber(value: number | undefined, suffix: string): string {
   return Number.isFinite(value) ? `${Math.round(value as number)}${suffix}` : 'N/A'
 }
 
-function fmtGiB(mib: number | undefined): string {
-  return Number.isFinite(mib) ? ((mib as number) / 1024).toFixed(1) : 'N/A'
+function memoryReading(used: number, total: number, divisor: number, unit: string): string {
+  const amount = Number.isFinite(used) ? (used / divisor).toFixed(1) : 'N/A'
+  const capacity = Number.isFinite(total) ? (total / divisor).toFixed(1).replace(/\.0$/, '') : 'N/A'
+  return `${amount}/${capacity} ${unit}`
 }
 
-function fmtGB(bytes: number | undefined): string {
-  return Number.isFinite(bytes) ? ((bytes as number) / 1073741824).toFixed(1) : 'N/A'
+function powerReading(gpu: GpuInfo): string {
+  if (!Number.isFinite(gpu.powerLimit)) return fmtNumber(gpu.powerDraw, ' W')
+  return `${fmtNumber(gpu.powerDraw, '')}/${fmtNumber(gpu.powerLimit, ' W')}`
 }
 
 function utilizationTone(value: number): Tone {
@@ -57,8 +74,37 @@ function utilizationTone(value: number): Tone {
   return 'accent'
 }
 
-function togglePin(uuid: string): void {
-  update(pinnedGpuUuid, (current) => (current === uuid ? null : uuid))
+async function savePin(next: StatusPin | null): Promise<void> {
+  if (read(savingPin)) return
+  set(savingPin, true)
+  try {
+    await settings.set('statusPin', next ? JSON.stringify(next) : '')
+    set(activePin, next)
+    set(pinnedGpuUuid, next?.gpuUuid ?? null)
+    set(pinError, null)
+  } catch (error) {
+    set(pinError, `Could not save the status bar selection: ${String(error)}`)
+  } finally {
+    set(savingPin, false)
+  }
+}
+
+function pinButton(hostId: string, label: string, gpu?: GpuInfo) {
+  const pin = read(activePin)
+  const selected = pin?.hostId === hostId && pin.gpuUuid === gpu?.uuid
+  const next = gpu ? { hostId, gpuUuid: gpu.uuid } : { hostId }
+  return (
+    <IconButton
+      icon="star"
+      variant={selected ? 'solid' : 'ghost'}
+      tone={selected ? 'warning' : 'neutral'}
+      size="xs"
+      label={selected ? `Unpin ${label}` : `Pin ${label} to top`}
+      tooltip={selected ? 'Unpin from status bar' : 'Pin to status bar'}
+      disabled={read(savingPin)}
+      onPress={() => savePin(selected ? null : next)}
+    />
+  )
 }
 
 function refreshButton(): void {
@@ -76,182 +122,238 @@ function orderGpus(gpus: readonly GpuInfo[], pinned: string | null): GpuInfo[] {
     .map((entry) => entry.gpu)
 }
 
-function systemCard(system: SystemStats) {
-  const cpu = clampPercent(system.cpuUsagePercent)
-  const memory = clampPercent(system.memoryUsagePercent)
-  const cores = Math.round(Number(system.cpuCoreCount) || 0)
-  const coresLabel = cores > 0 ? `${cores} ${cores === 1 ? 'core' : 'cores'}` : ''
-
+function usageMeter(label: string, value: number) {
   return (
-    <Box key="system" border radius="md" padding="sm" background="card">
-      <Stack gap="sm">
-        <Row justify="between" align="center">
-          <Text size="xs" weight="semibold">
-            Host
-          </Text>
-          <Text muted size="xs">
-            {coresLabel}
-          </Text>
-        </Row>
-        <Stack gap="xs">
-          <Row justify="between">
-            <Text muted size="xs">
-              CPU
-            </Text>
-            <Text size="xs" weight="medium">
-              {fmtNumber(cpu, '%')}
-            </Text>
-          </Row>
-          <Progress label="CPU usage" labelHidden value={cpu} />
-        </Stack>
-        <Stack gap="xs">
-          <Row justify="between">
-            <Text muted size="xs">
-              Memory
-            </Text>
-            <Text size="xs" weight="medium">
-              {fmtGB(system.memoryUsedBytes)} / {fmtGB(system.memoryTotalBytes)} GB
-            </Text>
-          </Row>
-          <Progress label="Memory usage" labelHidden value={memory} />
-        </Stack>
-      </Stack>
+    <Box direction="row" align="center" gap="xs" shrink={false}>
+      <Box width={42}>
+        <Progress label={label} labelHidden value={clampPercent(value)} />
+      </Box>
+      <Box width={34} align="end">
+        <Text size="xs" weight="semibold" tone={utilizationTone(value)}>{fmtNumber(value, '%')}</Text>
+      </Box>
     </Box>
   )
 }
 
-function gpuCard(gpu: GpuInfo, pinned: boolean) {
-  const utilization = clampPercent(gpu.utilization)
-  const memoryPercent =
-    gpu.memoryTotalMiB > 0
-      ? clampPercent((gpu.memoryUsedMiB / gpu.memoryTotalMiB) * 100)
-      : 0
+function systemMetrics(system: SystemStats) {
+  const cores = Math.round(Number(system.cpuCoreCount) || 0)
+  if (read(expanded)) {
+    return (
+      <Stack key="system" gap="xs">
+        <Row justify="between" align="center">
+          <Text muted size="xs">CPU{cores > 0 ? ` · ${cores} ${cores === 1 ? 'core' : 'cores'}` : ''}</Text>
+          {usageMeter('CPU usage', system.cpuUsagePercent)}
+        </Row>
+        <Row justify="between" gap="xs" align="center" wrap>
+          <Text muted size="xs">RAM · {memoryReading(system.memoryUsedBytes, system.memoryTotalBytes, 1024 ** 3, 'GiB')}</Text>
+          {usageMeter('RAM usage', system.memoryUsagePercent)}
+        </Row>
+      </Stack>
+    )
+  }
+  return (
+    <Row key="system" justify="between" gap="xs" align="center" wrap>
+      <Row gap="xs" align="center">
+        <Text muted size="xs">CPU</Text>
+        <Text size="xs" weight="semibold">{fmtNumber(system.cpuUsagePercent, '%')}</Text>
+        {cores > 0 ? <Text muted size="xs">· {cores} {cores === 1 ? 'core' : 'cores'}</Text> : null}
+      </Row>
+      <Row gap="xs" align="center">
+        <Text muted size="xs">RAM</Text>
+        <Text size="xs" weight="medium">
+          {memoryReading(system.memoryUsedBytes, system.memoryTotalBytes, 1024 ** 3, 'GB')}
+        </Text>
+      </Row>
+    </Row>
+  )
+}
 
+function gpuDetails(gpu: GpuInfo) {
+  return (
+    <Stack gap="xs">
+      <Text size="xs" weight="medium">{gpu.name}</Text>
+      <Row justify="between" gap="xs" wrap>
+        <Text muted size="xs">VRAM · {memoryReading(gpu.memoryUsedMiB, gpu.memoryTotalMiB, 1024, 'GiB')}</Text>
+        {gpu.memoryTotalMiB > 0
+          ? usageMeter(`GPU ${gpu.index} memory usage`, gpu.memoryUsedMiB / gpu.memoryTotalMiB * 100)
+          : <Text size="xs">N/A</Text>}
+      </Row>
+      <Row justify="between" gap="xs" wrap>
+        <Text muted size="xs">Temp · Power</Text>
+        <Text size="xs">{fmtNumber(gpu.temperature, '°C')} · {powerReading(gpu)}</Text>
+      </Row>
+      <Row justify="between" gap="xs" wrap>
+        <Text muted size="xs">Core · Memory</Text>
+        <Text size="xs">{fmtNumber(gpu.coreClock, ' MHz')} · {fmtNumber(gpu.memoryClock, ' MHz')}</Text>
+      </Row>
+      <Row justify="between" gap="xs" wrap>
+        <Text muted size="xs">Driver</Text>
+        <Text size="xs">{gpu.driverVersion ?? 'N/A'}</Text>
+      </Row>
+    </Stack>
+  )
+}
+
+function gpuCard(gpu: GpuInfo, hostId: string, serverName?: string) {
+  const detailed = read(expanded)
+  const name = shortGpuName(gpu.name)
+  return (
+    <Stack key={gpu.uuid} gap="xs">
+      <Separator />
+      <Row justify="between" gap="xs" align="center">
+        <Box direction="row" align="center" gap="sm" minWidth={0}>
+          <Box shrink={false}>
+            <Text size="xs" muted>GPU {gpu.index}</Text>
+          </Box>
+          {detailed ? null : <Text size="xs" weight="semibold">{name}</Text>}
+          {pinButton(hostId, serverName ? `${serverName} GPU ${gpu.index}` : `GPU ${gpu.index}`, gpu)}
+        </Box>
+        {usageMeter(`GPU ${gpu.index} utilization`, gpu.utilization)}
+      </Row>
+      {detailed ? gpuDetails(gpu) : (
+        <Row justify="between" align="center" gap="xs" wrap>
+          <Row gap="xs" align="center">
+            <Text muted size="xs">VRAM</Text>
+            <Text size="xs" weight="medium">
+              {memoryReading(gpu.memoryUsedMiB, gpu.memoryTotalMiB, 1024, 'GiB')}
+            </Text>
+          </Row>
+          <Row gap="sm" align="center">
+            <Text size="xs">{fmtNumber(gpu.temperature, '°C')}</Text>
+            <Box width={74} align="end">
+              <Text size="xs">{powerReading(gpu)}</Text>
+            </Box>
+          </Row>
+        </Row>
+      )}
+    </Stack>
+  )
+}
+
+const SERVER_STATUS = {
+  connecting: { label: 'Connecting', tone: 'neutral' },
+  online: { label: 'Online', tone: 'success' },
+  unavailable: { label: 'Unavailable', tone: 'danger' }
+} as const
+
+function serverCard(server: ServerSnapshot, position: number) {
+  const status = SERVER_STATUS[server.status]
+  const pin = read(activePin)
+  const ordered = orderGpus(server.gpus, pin?.hostId === server.id ? pin.gpuUuid ?? null : null)
   return (
     <Box
-      key={gpu.uuid}
-      border={pinned ? 'accent' : true}
+      key={server.id}
+      border
       radius="md"
       padding="sm"
-      background="card"
+      background={position % 2 === 0 ? 'muted' : 'success'}
     >
-      <Stack gap="sm">
-        <Row justify="between" align="start" gap="sm">
-          <Stack gap="none">
-            <Text muted size="xs">
-              GPU {gpu.index}
-            </Text>
-            <Text weight="semibold" truncate>
-              {gpu.name}
-            </Text>
-          </Stack>
+      <Stack gap="xs">
+        <Stack gap="none">
+          <Row gap="xs" justify="between" align="center">
+            <Box direction="row" align="center" gap="xs" minWidth={0}>
+              <Text size="sm" weight="semibold" truncate>{server.name}</Text>
+              {pinButton(server.id, server.name)}
+            </Box>
+            <Box shrink={false}><Badge tone={status.tone}>{status.label}</Badge></Box>
+          </Row>
+          {server.name !== server.address ? <Text muted size="xs" truncate>{server.address}</Text> : null}
+        </Stack>
+        {server.connectionError ? <Text size="xs">{server.connectionError}</Text> : null}
+        {server.connectionError && server.lastSampleAt !== undefined ? (
           <Row gap="xs" align="center">
-            <Badge tone={utilizationTone(gpu.utilization)}>
-              {fmtNumber(gpu.utilization, '%')}
-            </Badge>
-            <IconButton
-              icon="star"
-              variant="ghost"
-              size="xs"
-              label={pinned ? `Unpin GPU ${gpu.index}` : `Pin GPU ${gpu.index} to top`}
-              tooltip={pinned ? 'Unpin' : 'Pin to top'}
-              onPress={() => togglePin(gpu.uuid)}
-            />
+            <Text muted size="xs">Last successful sample</Text>
+            <RelativeTime at={server.lastSampleAt} format="short" />
           </Row>
-        </Row>
-        <Stack gap="xs">
-          <Row justify="between">
-            <Text muted size="xs">
-              Utilization
-            </Text>
-            <Text size="xs" weight="medium">
-              {fmtNumber(gpu.utilization, '%')}
-            </Text>
-          </Row>
-          <Progress label={`GPU ${gpu.index} utilization`} labelHidden value={utilization} />
-        </Stack>
-        <Stack gap="xs">
-          <Row justify="between">
-            <Text muted size="xs">
-              VRAM
-            </Text>
-            <Text size="xs" weight="medium">
-              {fmtGiB(gpu.memoryUsedMiB)} / {fmtGiB(gpu.memoryTotalMiB)} GiB
-            </Text>
-          </Row>
-          <Progress label={`GPU ${gpu.index} memory usage`} labelHidden value={memoryPercent} />
-        </Stack>
-        <Separator />
-        <Row justify="between" gap="sm">
-          <Stack gap="none">
-            <Text muted size="xs">
-              Temperature
-            </Text>
-            <Text size="sm" weight="medium">
-              {fmtNumber(gpu.temperature, '°C')}
-            </Text>
-          </Stack>
-          <Stack gap="none">
-            <Text muted size="xs">
-              Power
-            </Text>
-            <Text size="sm" weight="medium">
-              {fmtNumber(gpu.powerDraw, 'W')} / {fmtNumber(gpu.powerLimit, 'W')}
-            </Text>
-          </Stack>
-        </Row>
+        ) : null}
+        {server.system ? systemMetrics(server.system) : null}
+        {server.status === 'online' && !server.system ? (
+          <Text muted size="xs">CPU and memory metrics unavailable</Text>
+        ) : null}
+        {server.gpuError ? <Text muted size="xs">{server.gpuError}</Text> : null}
+        {ordered.map((gpu) => gpuCard(gpu, server.id, server.name))}
       </Stack>
     </Box>
   )
 }
 
-function content(
+function configuredServers(overview: ServerOverview, first?: ServerSnapshot) {
+  return (
+    <Stack gap="sm">
+      {overview.configErrors.length ? (
+        <Callout tone="warning" title="Check Monitored servers in plugin settings">
+          <Stack gap="xs">
+            {overview.configErrors.map((error) => <Text key={error} size="xs">{error}</Text>)}
+          </Stack>
+        </Callout>
+      ) : null}
+      {overview.hosts.length === 0 && overview.configErrors.length === 0 ? (
+        <Text muted size="xs">Add SSH servers in the NVIDIA GPU Scope plugin settings.</Text>
+      ) : null}
+      {overview.hosts.filter((host) => host !== first).map((host, index) =>
+        serverCard(host, index + (first ? 2 : 1))
+      )}
+    </Stack>
+  )
+}
+
+function workspaceCard(
   current: GpuScopeSnapshot | null,
   errorFromRequest: string | null,
-  pinned: string | null
+  position: number
 ) {
   const error = errorFromRequest ?? current?.error
   const gpus = current?.gpus ?? []
-  const ordered = orderGpus(gpus, pinned)
+  const hostId = workspaceHostId(current?.source)
+  const pin = read(activePin)
+  const ordered = orderGpus(gpus, pin?.hostId === hostId ? pin.gpuUuid ?? null : null)
 
   return (
-    <Stack gap="md">
-      {current?.system ? systemCard(current.system) : null}
-      {!current && !errorFromRequest ? (
-        <Row key="loading" gap="xs" align="center">
-          <Spinner label="Loading GPU metrics" labelHidden />
-          <Text muted size="xs">
-            Reading nvidia-smi...
-          </Text>
+    <Box border radius="md" padding="sm" background={position === 0 ? 'muted' : 'success'}>
+      <Stack gap="xs">
+        <Row align="center" gap="xs">
+          <Text size="sm" weight="semibold" truncate>{current?.source?.label ?? 'Current workspace'}</Text>
+          {current?.source ? pinButton(hostId, current.source.label) : null}
         </Row>
-      ) : null}
-      {error ? (
-        <Callout key="error" tone="danger" title="Refresh error">
-          <Text size="xs">{error}</Text>
-        </Callout>
-      ) : null}
-      {current && gpus.length === 0 && !error ? (
-        <EmptyState
-          key="empty"
-          icon="gauge"
-          title="No NVIDIA GPU detected"
-          description="Ensure nvidia-smi is available to the Orca host, or set the nvidiaSmiPath setting."
-        />
-      ) : null}
-      {gpus.length > 1 ? (
-        <Text key="summary" muted size="xs">
-          {gpus.length} GPUs detected
-        </Text>
-      ) : null}
-      {ordered.map((gpu) => gpuCard(gpu, gpu.uuid === pinned))}
-    </Stack>
+        {current?.system ? systemMetrics(current.system) : null}
+        {!current && !errorFromRequest ? (
+          <Row key="loading" gap="xs" align="center">
+            <Spinner label="Loading GPU metrics" labelHidden />
+            <Text muted size="xs">
+              Reading nvidia-smi...
+            </Text>
+          </Row>
+        ) : null}
+        {error ? (
+          <Callout key="error" tone="danger" title="Refresh error">
+            <Text size="xs">{error}</Text>
+          </Callout>
+        ) : null}
+        {current && gpus.length === 0 && !error ? (
+          <EmptyState
+            key="empty"
+            icon="gauge"
+            title="No NVIDIA GPU detected"
+            description="Ensure nvidia-smi is available to the Orca host, or set the nvidiaSmiPath setting."
+          />
+        ) : null}
+        {ordered.map((gpu) => gpuCard(gpu, hostId))}
+      </Stack>
+    </Box>
   )
 }
 
 /** Runs once before the first render; polling stops when the panel closes or reloads. */
 export function setup(ctx: PanelContext): () => void {
   let stopped = false
+  let lastDetailsRequest = 0
   let timer: ReturnType<typeof setTimeout> | undefined
+
+  ctx.subscriptions.push(plugin.on('gpu.details', (request) => {
+    if (stopped || request <= lastDetailsRequest) return
+    lastDetailsRequest = request
+    set(expanded, !read(ctx.visible) || !read(expanded))
+  }))
 
   const refresh = () => {
     void requestSnapshot(true)
@@ -291,7 +393,21 @@ export function setup(ctx: PanelContext): () => void {
     try {
       const next = await plugin.request('gpu.snapshot', { force }, { signal: ctx.signal })
       if (stopped) return
+      if (next.detailsRequest && next.detailsRequest > lastDetailsRequest) {
+        lastDetailsRequest = next.detailsRequest
+        set(expanded, true)
+      }
       set(snapshot, next)
+      if (!read(savingPin)) {
+        if (next.pin !== undefined) {
+          set(activePin, next.pin)
+        } else if (!read(activePin)) {
+          const uuid = read(pinnedGpuUuid)
+          if (uuid && next.gpus.some((gpu) => gpu.uuid === uuid)) {
+            void savePin({ hostId: workspaceHostId(next.source), gpuUuid: uuid })
+          }
+        }
+      }
       set(requestError, null)
       schedule(clampIntervalMs(next.refreshIntervalMs))
     } catch (error) {
@@ -319,27 +435,36 @@ export function setup(ctx: PanelContext): () => void {
 export default function Panel() {
   const current = read(snapshot)
   const errorFromRequest = read(requestError)
-  const pinned = read(pinnedGpuUuid)
+  const pin = read(activePin)
+  const first = current?.servers?.hosts.find((server) => server.id === (pin?.hostId ?? 'local'))
+  const detailed = read(expanded)
 
   return (
-    <Stack gap="md">
+    <Stack gap="sm">
       <Row justify="between" align="center">
-        <Stack gap="none">
-          <Heading level={3}>GPU Scope</Heading>
-          <Text muted size="xs" truncate>
-            {current?.source?.label ?? 'NVIDIA GPU monitor'}
-          </Text>
-        </Stack>
-        <IconButton
-          icon="refresh"
-          variant="ghost"
-          size="sm"
-          label="Refresh GPU metrics"
-          tooltip="Refresh"
-          onPress={refreshButton}
-        />
+        <Heading level={3}>{detailed ? 'GPU details' : 'GPU Scope'}</Heading>
+        <Row align="center" gap="xs">
+          <IconButton
+            icon={detailed ? 'collapse' : 'expand'}
+            variant="ghost"
+            size="sm"
+            label={detailed ? 'Show compact view' : 'Show GPU details'}
+            onPress={() => set(expanded, !detailed)}
+          />
+          <IconButton
+            icon="refresh"
+            variant="ghost"
+            size="sm"
+            label="Refresh GPU metrics"
+            tooltip="Refresh"
+            onPress={refreshButton}
+          />
+        </Row>
       </Row>
-      {content(current, errorFromRequest, pinned)}
+      {read(pinError) ? <Text size="xs" tone="danger">{read(pinError)}</Text> : null}
+      {first ? serverCard(first, 0) : null}
+      {workspaceCard(current, errorFromRequest, first ? 1 : 0)}
+      {current?.servers ? configuredServers(current.servers, first) : null}
     </Stack>
   )
 }

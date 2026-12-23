@@ -46,16 +46,50 @@ test('renders host and GPU metrics from the worker', async () => {
   })
   const view = await mount(panel, { host })
 
-  assert.ok(view.find({ text: /NVIDIA GeForce RTX 3060/ }))
+  assert.ok(view.find({ text: 'RTX 3060' }))
   assert.ok(view.find({ text: /55%/ }))
-  assert.ok(view.find({ text: '2.0 / 12.0 GiB' }))
+  assert.ok(view.find({ text: '2.0/12 GiB' }))
   assert.ok(view.find({ text: '54°C' }))
-  assert.ok(view.find({ text: '60W / 115W' }))
+  assert.ok(view.find({ text: '60/115 W' }))
   assert.ok(view.find({ text: /8 cores/ }))
-  assert.ok(view.find({ text: '8.0 / 16.0 GB' }))
+  assert.ok(view.find({ text: '8.0/16 GB' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
   await view.unmount()
+})
+
+test('status bar toggles full readings on an already visible panel and handles late delivery', async () => {
+  const primary = snapshot([gpu({ uuid: 'GPU-a', coreClock: 1425, memoryClock: 7000, driverVersion: '566.36' })])
+  const host = mockHost({
+    requests: { 'gpu.snapshot': {
+      ...primary,
+      detailsRequest: 1,
+      servers: {
+        configErrors: [],
+        hosts: [{
+          id: 'lab', name: 'Lab', address: 'lab', status: 'online',
+          gpus: [gpu({ uuid: 'GPU-b', driverVersion: '570.01' })]
+        }]
+      }
+    } }
+  })
+  const view = await mount(panel, { host })
+  try {
+    assert.ok(view.find({ text: 'GPU details' }))
+    assert.ok(view.find({ text: '1425 MHz · 7000 MHz' }))
+    assert.ok(view.find({ text: '570.01' }))
+    await view.post('gpu.details', 1)
+    assert.ok(view.find({ text: '566.36' }))
+    await view.post('gpu.details', 2)
+    assert.equal(view.find({ text: '566.36' }), null)
+    await view.post('gpu.details', 3)
+    assert.ok(view.find({ text: '566.36' }))
+    await view.press({ label: 'Show compact view' })
+    assert.ok(view.find({ text: 'GPU Scope' }))
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
 })
 
 test('pins a GPU to the top and unpins it', async () => {
@@ -96,7 +130,7 @@ test('shows nvidia-smi errors while keeping the last GPU readings', async () => 
 
   assert.ok(view.find({ text: /Refresh error/ }))
   assert.ok(view.find({ text: 'timed out after 15000 ms' }))
-  assert.ok(view.find({ text: /NVIDIA GeForce RTX 3060/ }))
+  assert.ok(view.find({ text: 'RTX 3060' }))
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
@@ -136,10 +170,10 @@ test('shows the remote host label for a remote workspace', async () => {
     ...snapshot([gpu({ uuid: 'GPU-r', name: 'NVIDIA GeForce RTX 4090' })]),
     source: {
       kind: 'remote' as const,
-      label: 'Remote 26700 · impro',
-      alias: '26700',
-      path: '/home/ubuntu/project/impro',
-      workspaceName: 'impro'
+      label: 'Remote 22222 · demo',
+      alias: '22222',
+      path: '/home/ubuntu/project/demo',
+      workspaceName: 'demo'
     }
   }
   const host = mockHost({
@@ -147,8 +181,8 @@ test('shows the remote host label for a remote workspace', async () => {
   })
   const view = await mount(panel, { host })
 
-  assert.ok(view.find({ text: 'Remote 26700 · impro' }))
-  assert.ok(view.find({ text: /NVIDIA GeForce RTX 4090/ }))
+  assert.ok(view.find({ text: 'Remote 22222 · demo' }))
+  assert.ok(view.find({ text: 'RTX 4090' }))
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })

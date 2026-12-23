@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { buildStatusBar, ScopeRuntime, STATUS_BAR_ID, type StatusBarUpdate } from './runtime'
+import { buildStatusBar, ScopeRuntime, statusSnapshot, STATUS_BAR_ID, type StatusBarUpdate } from './runtime'
 import type { GpuInfo, GpuScopeSnapshot, SystemStats } from './types'
 
 const system: SystemStats = {
@@ -43,7 +43,7 @@ test('buildStatusBar shows a starting label before the first sample', () => {
   const update = buildStatusBar(undefined)
   assert.deepEqual(update, {
     id: STATUS_BAR_ID,
-    text: 'GPU ...',
+    text: 'Local host',
     icon: 'gauge',
     tone: 'neutral',
     tooltip: 'NVIDIA GPU Scope: starting...'
@@ -52,26 +52,26 @@ test('buildStatusBar shows a starting label before the first sample', () => {
 
 test('buildStatusBar summarizes local and remote GPU metrics with host usage', () => {
   const local = buildStatusBar(snapshot([gpu()]))
-  assert.equal(local.text, 'CPU ▋░░░░ RAM █▎░░░ · GPU █▎░░░ VRAM █▍░░░')
+  assert.equal(local.text, 'Local host')
   assert.equal(local.icon, 'gauge')
   assert.equal(local.tone, 'neutral')
   assert.equal(
     local.tooltip,
-    'NVIDIA GPU Scope — Local host\nCPU 12% (8 cores) · RAM 4.0/16.0 GB\nGPU 0 NVIDIA GeForce RTX 3060: 24% · 3.2/12.0 GiB · 48°C · 28/170W'
+    'NVIDIA GPU Scope — Local host\nCPU 12% (8 cores) · RAM 4.0/16.0 GB\nGPU 0 NVIDIA GeForce RTX 3060: 24% · 3.2/12.0 GiB · 48°C · 28/170W\nClick to toggle device details'
   )
 
   const remote = buildStatusBar(
     snapshot([gpu()], {
       source: {
         kind: 'remote',
-        label: 'Remote 26700 · impro',
-        alias: '26700',
-        path: '/home/ubuntu/project/impro'
+        label: 'Remote 22222 · demo',
+        alias: '22222',
+        path: '/home/ubuntu/project/demo'
       }
     })
   )
-  assert.equal(remote.text, '26700 · CPU ▋░░░░ RAM █▎░░░ · GPU █▎░░░ VRAM █▍░░░')
-  assert.ok(remote.tooltip.startsWith('NVIDIA GPU Scope — Remote 26700 · impro\nCPU 12%'))
+  assert.equal(remote.text, '22222')
+  assert.ok(remote.tooltip.startsWith('NVIDIA GPU Scope — Remote 22222 · demo\nCPU 12%'))
 })
 
 test('buildStatusBar keeps VRAM per card for multiple GPUs instead of summing', () => {
@@ -91,18 +91,15 @@ test('buildStatusBar keeps VRAM per card for multiple GPUs instead of summing', 
       {
         source: {
           kind: 'remote',
-          label: 'Remote 26700 · impro',
-          alias: '26700'
+          label: 'Remote 22222 · demo',
+          alias: '22222'
         }
       }
     )
   )
-  assert.equal(
-    multi.text,
-    '26700 · CPU ▋░░░░ RAM █▎░░░ · G0 ▌░░░░ ▍░░░░ G1 ████▎ ▍░░░░'
-  )
-  assert.ok(!multi.text.includes('3/36G'))
-  assert.ok(!multi.text.includes('%'))
+  assert.equal(multi.text, '22222')
+  assert.match(multi.tooltip, /GPU 0 NVIDIA GeForce RTX 3060: 10% · 1.0\/12.0 GiB/)
+  assert.match(multi.tooltip, /GPU 1 NVIDIA GeForce RTX 4090: 85% · 2.0\/24.0 GiB/)
   assert.equal(multi.tone, 'warning')
   assert.equal(multi.icon, 'gauge')
 
@@ -110,30 +107,39 @@ test('buildStatusBar keeps VRAM per card for multiple GPUs instead of summing', 
   assert.equal(danger.tone, 'danger')
 })
 
-test('buildStatusBar clamps progress bars for extreme and empty values', () => {
-  const full = buildStatusBar(
-    snapshot([gpu({ utilization: 100, memoryUsedMiB: 12288, memoryTotalMiB: 12288 })], {
-      system: { ...system, cpuUsagePercent: 100, memoryUsagePercent: 100 }
-    })
-  )
-  assert.equal(full.text, 'CPU █████ RAM █████ · GPU █████ VRAM █████')
+test('the status bar follows the pinned host and GPU, defaulting to local even in SSH workspaces', async () => {
+  const localSample = snapshot([gpu()], { source: { kind: 'local', label: 'Local host' } })
+  const local = { snapshot: async () => localSample }
+  const current = snapshot([gpu()], {
+    source: { kind: 'remote', alias: 'workspace', label: 'Remote workspace' },
+    servers: {
+      configErrors: [],
+      hosts: [{
+        id: 'lab', name: 'Training', address: 'gpu-lab', status: 'online',
+        system: { ...system, cpuUsagePercent: 51 },
+        gpus: [gpu(), gpu({ index: 1, uuid: 'GPU-b', name: 'NVIDIA GeForce RTX 4090' })]
+      }]
+    }
+  })
+  assert.equal(await statusSnapshot(current, local), localSample)
+  current.pin = { hostId: 'lab' }
+  const host = buildStatusBar(await statusSnapshot(current, local))
+  assert.equal(host.text, 'Training')
+  assert.match(host.tooltip, /CPU 51%/)
+  assert.match(host.tooltip, /GPU 0/)
+  assert.match(host.tooltip, /GPU 1/)
 
-  const empty = buildStatusBar(
-    snapshot([gpu({ utilization: -5, memoryUsedMiB: 0 })], {
-      system: { ...system, cpuUsagePercent: -5, memoryUsagePercent: 0 }
-    })
-  )
-  assert.equal(empty.text, 'CPU ░░░░░ RAM ░░░░░ · GPU ░░░░░ VRAM ░░░░░')
-
-  const zeroTotal = buildStatusBar(
-    snapshot([gpu({ utilization: 0, memoryUsedMiB: 1024, memoryTotalMiB: 0 })])
-  )
-  assert.equal(zeroTotal.text, 'CPU ▋░░░░ RAM █▎░░░ · GPU ░░░░░ VRAM ░░░░░')
+  current.pin = { hostId: 'lab', gpuUuid: 'GPU-b' }
+  const card = buildStatusBar(await statusSnapshot(current, local))
+  assert.equal(card.text, 'Training · GPU 1 · RTX 4090')
+  assert.ok(!card.tooltip.includes('GPU 0'))
+  current.pin = null
+  assert.equal(buildStatusBar(await statusSnapshot(current, local)).text, 'Local host')
 })
 
 test('buildStatusBar reports empty and error states with bounded lengths', () => {
   const noGpu = buildStatusBar(snapshot([]))
-  assert.equal(noGpu.text, 'CPU ▋░░░░ RAM █▎░░░ · No GPU')
+  assert.equal(noGpu.text, 'Local host')
   assert.equal(noGpu.tone, 'neutral')
   assert.match(noGpu.tooltip, /No NVIDIA GPU detected/)
   assert.match(noGpu.tooltip, /CPU 12% \(8 cores\) · RAM 4\.0\/16\.0 GB/)
@@ -141,15 +147,15 @@ test('buildStatusBar reports empty and error states with bounded lengths', () =>
   const error = buildStatusBar(
     snapshot([], {
       error: 'SSH connection failed\nCheck the SSH alias',
-      source: { kind: 'remote', label: 'Remote 26700 · impro', alias: '26700' }
+      source: { kind: 'remote', label: 'Remote 22222 · demo', alias: '22222' }
     })
   )
-  assert.equal(error.text, '26700 · CPU ▋░░░░ RAM █▎░░░ · GPU error')
+  assert.equal(error.text, '22222')
   assert.equal(error.icon, 'warning')
   assert.equal(error.tone, 'danger')
   assert.match(
     error.tooltip,
-    /Remote 26700 · impro\nCPU 12%[^\n]*\nError: SSH connection failed \| Check the SSH alias/
+    /Remote 22222 · demo\nCPU 12%[^\n]*\nError: SSH connection failed \| Check the SSH alias/
   )
 
   const errorWithoutSystem = buildStatusBar({
@@ -157,14 +163,14 @@ test('buildStatusBar reports empty and error states with bounded lengths', () =>
     error: 'Remote GPU query failed',
     refreshIntervalMs: 1000,
     timestamp: 1,
-    source: { kind: 'remote', label: 'Remote 26700', alias: '26700' }
+    source: { kind: 'remote', label: 'Remote 22222', alias: '22222' }
   })
-  assert.equal(errorWithoutSystem.text, '26700 · GPU error')
+  assert.equal(errorWithoutSystem.text, '22222')
 
   const retained = buildStatusBar(
     snapshot([gpu()], { error: 'timed out after 15000 ms' })
   )
-  assert.equal(retained.text, 'CPU ▋░░░░ RAM █▎░░░ · GPU █▎░░░ VRAM █▍░░░ !')
+  assert.equal(retained.text, 'Local host')
   assert.equal(retained.icon, 'warning')
   assert.equal(retained.tone, 'warning')
   assert.match(retained.tooltip, /Error: timed out after 15000 ms/)
@@ -199,7 +205,7 @@ test('ScopeRuntime caches the latest snapshot and syncs the status bar', async (
   assert.equal(calls, 1)
   assert.equal(first.gpus[0].utilization, 10)
   assert.equal(updates.length, 1)
-  assert.equal(updates[0].text, 'CPU ▋░░░░ RAM █▎░░░ · GPU ▌░░░░ VRAM █▍░░░')
+  assert.equal(updates[0].text, 'Local host')
 
   // Panel polls reuse the cached snapshot while the background poller owns sampling.
   const cached = await runtime.snapshot()
@@ -276,10 +282,7 @@ test('ScopeRuntime keeps last metrics when the source throws and logs status fai
   const failed = await runtime.snapshot({ force: true })
   assert.equal(failed.error, 'workspace lookup failed')
   assert.equal(failed.gpus[0].utilization, 40)
-  assert.equal(
-    updates[updates.length - 1].text,
-    'CPU ▋░░░░ RAM █▎░░░ · GPU ██░░░ VRAM █▍░░░ !'
-  )
+  assert.equal(updates[updates.length - 1].text, 'Local host')
   assert.ok(logs.some((line) => line.includes('statusBar.update failed')))
   runtime.stop()
 })

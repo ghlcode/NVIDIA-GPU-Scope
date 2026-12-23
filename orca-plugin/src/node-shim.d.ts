@@ -82,6 +82,10 @@ declare module 'node:path' {
   export function join(...parts: string[]): string;
 }
 
+declare module 'node:net' {
+  export function isIP(input: string): number;
+}
+
 declare const process: {
   env: Record<string, string | undefined>;
   platform: string;

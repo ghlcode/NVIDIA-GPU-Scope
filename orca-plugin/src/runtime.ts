@@ -1,4 +1,4 @@
-import type { GpuInfo, GpuScopeSnapshot, ScopeSource, SystemStats } from './types'
+import { shortGpuName, workspaceHostId, type GpuInfo, type GpuScopeSnapshot, type SystemStats } from './types'
 import type { SnapshotSource } from './service'
 
 export const STATUS_BAR_ID = 'gpu-scope-status'
@@ -17,6 +17,7 @@ export interface StatusBarUpdate {
 
 export interface ScopeRuntimeDeps {
   source: SnapshotSource
+  statusSnapshot?: (current: GpuScopeSnapshot) => Promise<GpuScopeSnapshot>
   updateStatusBar: (update: StatusBarUpdate) => unknown | Promise<unknown>
   log?: (message: string) => void
   now?: () => number
@@ -24,10 +25,9 @@ export interface ScopeRuntimeDeps {
 
 const MAX_TEXT = 64
 const MAX_TOOLTIP = 256
+const DETAILS_HINT = '\nClick to toggle device details'
 const MIN_INTERVAL_MS = 500
 const MAX_INTERVAL_MS = 10000
-const BAR_WIDTH = 5
-const BAR_EIGHTHS = ['', '▏', '▎', '▍', '▌', '▋', '▊', '▉']
 
 function cap(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`
@@ -39,22 +39,6 @@ function fmtPercent(value: number): string {
 
 function fmtGiB(mib: number): string {
   return (mib / 1024).toFixed(1)
-}
-
-function clampPercent(value: number): number {
-  return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0))
-}
-
-function progressBar(percent: number): string {
-  const eighths = Math.round((clampPercent(percent) / 100) * BAR_WIDTH * 8)
-  const full = Math.floor(eighths / 8)
-  const partial = BAR_EIGHTHS[eighths % 8]
-  const empty = BAR_WIDTH - full - (partial ? 1 : 0)
-  return '█'.repeat(full) + partial + '░'.repeat(empty)
-}
-
-function memoryPercent(gpu: GpuInfo): number {
-  return gpu.memoryTotalMiB > 0 ? (gpu.memoryUsedMiB / gpu.memoryTotalMiB) * 100 : 0
 }
 
 function gpuLine(gpu: GpuInfo): string {
@@ -72,16 +56,37 @@ function gpuLine(gpu: GpuInfo): string {
   return parts.join(' · ')
 }
 
-function sourceAlias(source: ScopeSource | undefined): string | undefined {
-  if (source?.kind === 'remote' && source.alias) {
-    return source.alias
+export async function statusSnapshot(
+  current: GpuScopeSnapshot,
+  local: SnapshotSource
+): Promise<GpuScopeSnapshot> {
+  const pin = current.pin
+  const hostId = pin?.hostId ?? 'local'
+  let selected = current
+  if (hostId !== workspaceHostId(current.source) || !current.source) {
+    const server = current.servers?.hosts.find((host) => host.id === hostId)
+    if (!server) {
+      selected = await local.snapshot()
+    } else {
+      selected = {
+        source: { kind: 'remote', alias: server.name, label: server.name },
+        gpus: server.status === 'online' ? server.gpus : [],
+        system: server.status === 'online' ? server.system : undefined,
+        error: server.connectionError ?? server.gpuError,
+        refreshIntervalMs: current.refreshIntervalMs,
+        timestamp: server.lastSampleAt ?? current.timestamp
+      }
+      if (server.status !== 'online') {
+        selected.error = server.connectionError ?? 'Connecting'
+        return selected
+      }
+    }
   }
-  return undefined
-}
-
-function hostSummary(system: SystemStats | undefined): string | undefined {
-  if (!system) return undefined
-  return `CPU ${progressBar(system.cpuUsagePercent)} RAM ${progressBar(system.memoryUsagePercent)}`
+  if (!pin?.gpuUuid) return selected
+  const gpu = selected.gpus.find((candidate) => candidate.uuid === pin.gpuUuid)
+  return gpu
+    ? { ...selected, gpus: [gpu], pin }
+    : { ...selected, gpus: [], error: selected.error ?? 'Pinned GPU unavailable' }
 }
 
 function hostLine(system: SystemStats | undefined): string | undefined {
@@ -95,7 +100,7 @@ export function buildStatusBar(snapshot: GpuScopeSnapshot | undefined): StatusBa
   if (!snapshot) {
     return {
       id: STATUS_BAR_ID,
-      text: 'GPU ...',
+      text: 'Local host',
       icon: 'gauge',
       tone: 'neutral',
       tooltip: 'NVIDIA GPU Scope: starting...'
@@ -110,42 +115,11 @@ export function buildStatusBar(snapshot: GpuScopeSnapshot | undefined): StatusBa
     ? snapshot.error.replace(/\s*\n\s*/g, ' | ').trim()
     : undefined
 
-  const hostPart = hostSummary(system)
-  const alias = sourceAlias(source)
-  const head = [alias, hostPart].filter(Boolean).join(' · ')
-
-  if (gpus.length === 0) {
-    const gpuText = errorText ? 'GPU error' : 'No GPU'
-    const text = head ? `${head} · ${gpuText}` : gpuText
-    const lines = [`NVIDIA GPU Scope — ${sourceLabel}`]
-    const hLine = hostLine(system)
-    if (hLine) lines.push(hLine)
-    if (errorText) lines.push(`Error: ${errorText}`)
-    else lines.push('No NVIDIA GPU detected.')
-    return {
-      id: STATUS_BAR_ID,
-      text: cap(text, MAX_TEXT),
-      icon: errorText ? 'warning' : 'gauge',
-      tone: errorText ? 'danger' : 'neutral',
-      tooltip: cap(lines.join('\n'), MAX_TOOLTIP)
-    }
-  }
-
-  let gpuText: string
-  if (gpus.length === 1) {
-    const gpu = gpus[0]
-    gpuText = `GPU ${progressBar(gpu.utilization)} VRAM ${progressBar(memoryPercent(gpu))}`
-  } else {
-    // Keep VRAM per GPU: summing different cards' capacity is misleading.
-    gpuText = gpus
-      .map(
-        (gpu) =>
-          `G${gpu.index} ${progressBar(gpu.utilization)} ${progressBar(memoryPercent(gpu))}`
-      )
-      .join(' ')
-  }
-  let text = head ? `${head} · ${gpuText}` : gpuText
-  if (errorText) text = `${text} !`
+  const hostName = source?.alias || sourceLabel
+  const pinned = snapshot.pin?.gpuUuid ? gpus[0] : undefined
+  const text = pinned
+    ? `${cap(hostName, 30)} · GPU ${pinned.index} · ${shortGpuName(pinned.name)}`
+    : hostName
 
   const maxUtil = gpus.reduce(
     (max, gpu) => Math.max(max, Number(gpu.utilization) || 0),
@@ -155,7 +129,8 @@ export function buildStatusBar(snapshot: GpuScopeSnapshot | undefined): StatusBa
   let icon: StatusBarIcon = 'gauge'
   if (errorText) {
     icon = 'warning'
-    if (tone === 'neutral') tone = 'warning'
+    if (gpus.length === 0) tone = 'danger'
+    else if (tone === 'neutral') tone = 'warning'
   }
 
   const lines = [`NVIDIA GPU Scope — ${sourceLabel}`]
@@ -163,13 +138,14 @@ export function buildStatusBar(snapshot: GpuScopeSnapshot | undefined): StatusBa
   if (hLine) lines.push(hLine)
   for (const gpu of gpus) lines.push(gpuLine(gpu))
   if (errorText) lines.push(`Error: ${errorText}`)
+  else if (gpus.length === 0) lines.push('No NVIDIA GPU detected.')
 
   return {
     id: STATUS_BAR_ID,
     text: cap(text, MAX_TEXT),
     icon,
     tone,
-    tooltip: cap(lines.join('\n'), MAX_TOOLTIP)
+    tooltip: cap(lines.join('\n'), MAX_TOOLTIP - DETAILS_HINT.length) + DETAILS_HINT
   }
 }
 
@@ -268,7 +244,10 @@ export class ScopeRuntime {
   }
 
   private async pushStatus(snapshot: GpuScopeSnapshot | undefined): Promise<void> {
-    const update = buildStatusBar(snapshot)
+    const selected = snapshot && this.deps.statusSnapshot
+      ? await this.deps.statusSnapshot(snapshot)
+      : snapshot
+    const update = buildStatusBar(selected)
     const signature = [
       update.text,
       update.icon,

@@ -141,10 +141,12 @@ export class ScopeMonitor {
       this.failures = 0
       this.retryAt = 0
       this.lastRemoteError = undefined
-      this.lastRemote = { gpus: sample.gpus, system: sample.system }
+      const gpus = sample.gpuError ? this.lastRemote?.gpus ?? [] : sample.gpus
+      this.lastRemote = { gpus, system: sample.system }
       return {
-        gpus: sample.gpus,
+        gpus,
         system: sample.system,
+        error: sample.gpuError,
         source,
         refreshIntervalMs: interval,
         timestamp: this.now()

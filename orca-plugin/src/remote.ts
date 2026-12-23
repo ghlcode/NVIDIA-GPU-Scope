@@ -2,27 +2,25 @@ import { spawn } from 'node:child_process'
 import { ALL_FIELDS, BASIC_FIELDS, buildChildEnv, gpuInfoFromRow, parseCsvRow } from './nvidia'
 import type { GpuInfo, SystemStats } from './types'
 
-export interface RemoteTarget {
+export interface SshConnection {
   alias: string
-  path: string
+  user?: string
+  port?: number
+}
+
+export interface RemoteTarget extends SshConnection {
+  path?: string
 }
 
 export interface RemoteSample {
   gpus: GpuInfo[]
-  system: SystemStats
+  system?: SystemStats
+  gpuError?: string
 }
 
 export interface RemoteSamplerLike {
   sample(): Promise<RemoteSample>
   stop(): void
-}
-
-const EMPTY_SYSTEM: SystemStats = {
-  cpuUsagePercent: 0,
-  cpuCoreCount: 0,
-  memoryUsedBytes: 0,
-  memoryTotalBytes: 0,
-  memoryUsagePercent: 0
 }
 
 export function shellQuote(value: string): string {
@@ -34,20 +32,21 @@ export function shellQuote(value: string): string {
  * answers with prefixed lines:
  *   R:<full query row>  or  B:<basic fallback row>
  *   S:<cpu> <cores> <memUsed> <memTotal> <memPercent>
- *   ERR:<nvidia-smi output>  when both queries fail
+ *   ERR:<nvidia-smi output>  when GPU readings are unavailable
  *   END
  */
-export function buildRemoteScript(path: string, smiCommand: string): string {
+export function buildRemoteScript(path: string | undefined, smiCommand: string): string {
   const fullFields = ALL_FIELDS.join(',')
   const basicFields = BASIC_FIELDS.join(',')
   return [
     'export LC_ALL=C',
-    `test -d ${shellQuote(path)} || exit 23`,
+    ...(path ? [`test -d ${shellQuote(path)} || exit 23`] : []),
     `SMI=${shellQuote(smiCommand)}`,
-    'if ! command -v "$SMI" >/dev/null 2>&1 && [ ! -x "$SMI" ]; then exit 21; fi',
-    'prev_idle=',
-    'prev_total=',
-    'while IFS= read -r _request; do',
+    'collect_gpus() {',
+    '  if ! command -v "$SMI" >/dev/null 2>&1 && [ ! -x "$SMI" ]; then',
+    "    printf 'ERR:nvidia-smi was not found on the remote host.\\n'",
+    '    return',
+    '  fi',
     `  out=$("$SMI" "--query-gpu=${fullFields}" "--format=csv,noheader,nounits" 2>&1)`,
     '  rc=$?',
     '  if [ "$rc" -eq 0 ] && [ -n "$out" ]; then',
@@ -67,6 +66,11 @@ export function buildRemoteScript(path: string, smiCommand: string): string {
     '      fi',
     '    fi',
     '  fi',
+    '}',
+    'prev_idle=',
+    'prev_total=',
+    'while IFS= read -r _request; do',
+    '  collect_gpus',
     '  if [ -r /proc/stat ]; then',
     "    stat=$(awk '/^cpu /{idle=$5; total=0; for(i=2;i<=NF;i++) total+=$i; print idle, total}' /proc/stat 2>/dev/null)",
     '    set -- $stat',
@@ -91,7 +95,7 @@ export function buildRemoteScript(path: string, smiCommand: string): string {
   ].join('\n')
 }
 
-export function buildSshArgs(alias: string, script: string): string[] {
+export function buildSshArgs(connection: SshConnection, script: string): string[] {
   return [
     '-T',
     '-oBatchMode=yes',
@@ -101,7 +105,10 @@ export function buildSshArgs(alias: string, script: string): string[] {
     '-oServerAliveInterval=5',
     '-oServerAliveCountMax=2',
     '-oRemoteCommand=none',
-    alias,
+    ...(connection.user ? ['-l', connection.user] : []),
+    ...(connection.port ? ['-p', String(connection.port)] : []),
+    '--',
+    connection.alias,
     `sh -c ${shellQuote(script)}`
   ]
 }
@@ -112,7 +119,9 @@ function remoteErrorText(errors: readonly string[]): string {
   const lower = detail.toLowerCase()
   let hint: string | undefined
 
-  if (
+  if (lower.includes('nvidia-smi was not found')) {
+    hint = 'Check the NVIDIA driver installation or the remoteNvidiaSmiPath setting.'
+  } else if (
     lower.includes('failed to initialize nvml') ||
     lower.includes("couldn't find") ||
     lower.includes('failed to initialize') ||
@@ -145,36 +154,42 @@ function parseCount(value: string | undefined): number {
 export function parseRemoteLines(lines: readonly string[]): RemoteSample {
   const gpus: GpuInfo[] = []
   const errors: string[] = []
-  let system = EMPTY_SYSTEM
+  let system: SystemStats | undefined
 
   for (const raw of lines) {
     const line = raw.replace(/\r$/, '')
     if (line.startsWith('S:')) {
       const parts = line.slice(2).trim().split(/\s+/)
-      system = {
-        cpuUsagePercent: Number(parts[0]) || 0,
-        cpuCoreCount: parseCount(parts[1]),
-        memoryUsedBytes: Number(parts[2]) || 0,
-        memoryTotalBytes: Number(parts[3]) || 0,
-        memoryUsagePercent: Number(parts[4]) || 0
+      const memoryTotalBytes = parseCount(parts[3])
+      if (memoryTotalBytes > 0) {
+        system = {
+          cpuUsagePercent: Number(parts[0]) || 0,
+          cpuCoreCount: parseCount(parts[1]),
+          memoryUsedBytes: Number(parts[2]) || 0,
+          memoryTotalBytes,
+          memoryUsagePercent: Number(parts[4]) || 0
+        }
       }
-    } else if (line.startsWith('R:')) {
-      gpus.push(gpuInfoFromRow(ALL_FIELDS, parseCsvRow(line.slice(2))))
-    } else if (line.startsWith('B:')) {
-      gpus.push(gpuInfoFromRow(BASIC_FIELDS, parseCsvRow(line.slice(2))))
+    } else if (line.startsWith('R:') || line.startsWith('B:')) {
+      const fields = line.startsWith('R:') ? ALL_FIELDS : BASIC_FIELDS
+      const output = line.slice(2).trim()
+      const row = parseCsvRow(output)
+      if (row.length === fields.length && /^\d+$/.test(row[0])) {
+        gpus.push(gpuInfoFromRow(fields, row))
+      } else if (output) {
+        errors.push(output)
+      }
     } else if (line.startsWith('ERR:')) {
       const message = line.slice(4).trim()
       if (message) errors.push(message)
     }
   }
 
-  if (errors.length > 0) {
-    throw new Error(remoteErrorText(errors))
-  }
-  if (gpus.length === 0) {
-    throw new Error('nvidia-smi reported no GPUs on the remote host.')
-  }
-  return { gpus, system }
+  const sample: RemoteSample = { gpus }
+  if (system) sample.system = system
+  if (errors.length > 0) sample.gpuError = remoteErrorText(errors)
+  else if (gpus.length === 0) sample.gpuError = 'nvidia-smi reported no GPUs on the remote host.'
+  return sample
 }
 
 /**
@@ -185,7 +200,7 @@ export function parseRemoteLines(lines: readonly string[]): RemoteSample {
 export class RemoteSampler implements RemoteSamplerLike {
   private readonly child
   private readonly alias: string
-  private readonly path: string
+  private readonly path?: string
   private readonly timeoutMs: number
   private buffer = ''
   private lines: string[] = []
@@ -203,7 +218,7 @@ export class RemoteSampler implements RemoteSamplerLike {
     this.path = target.path
     this.timeoutMs = timeoutMs
     const script = buildRemoteScript(target.path, smiCommand)
-    this.child = spawn('ssh', buildSshArgs(target.alias, script), {
+    this.child = spawn('ssh', buildSshArgs(target, script), {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: buildChildEnv()
@@ -303,13 +318,9 @@ export class RemoteSampler implements RemoteSamplerLike {
       clearTimeout(this.timer)
       this.timer = undefined
     }
-    try {
-      const sample = parseRemoteLines(this.lines)
-      this.pending = false
-      this.resolvePending?.(sample)
-    } catch (error) {
-      this.fail(error instanceof Error ? error : new Error(String(error)))
-    }
+    const sample = parseRemoteLines(this.lines)
+    this.pending = false
+    this.resolvePending?.(sample)
   }
 
   private fail(error: Error): void {
@@ -343,9 +354,6 @@ export class RemoteSampler implements RemoteSamplerLike {
   }
 
   private exitMessage(code: number): string {
-    if (code === 21) {
-      return `nvidia-smi was not found on remote host ${this.alias}. Check the NVIDIA driver or the remoteNvidiaSmiPath setting.`
-    }
     if (code === 23) {
       return `Workspace directory does not exist on remote host ${this.alias}: ${this.path}`
     }

@@ -17,8 +17,8 @@ NVIDIA GPU Scope is a lightweight NVIDIA GPU monitor for **Visual Studio Code** 
 - Compact status-bar hover showing only utilization and VRAM usage (VS Code)
 - Works as a workspace extension in Remote SSH, WSL, and Dev Containers (VS Code)
 - Works in Orca for local workspaces, SSH targets, and paired Remote Orca Server projects
-- Synced GPU status in Orca's top status bar, even when the sidebar panel is closed
-- No telemetry or external network requests
+- A pinned host or GPU in Orca's status bar. Click to open the full device panel.
+- No telemetry. Orca uses SSH for the remote hosts you select or configure.
 
 ## Requirements
 
@@ -64,11 +64,17 @@ The generated package is written to the repository root.
 
 ## Orca plugin
 
-NVIDIA GPU Scope is also available as a native **Orca plugin** in the [`orca-plugin/`](orca-plugin/) folder. It provides the same sidebar dashboard and follows the focused Orca workspace: local projects read the local machine, while SSH targets and paired Remote Orca Server projects read the remote host over SSH. The panel subtitle shows the active source, such as `Local host` or `Remote 26700 · impro`.
+The native [Orca plugin](orca-plugin/) monitors the focused workspace and additional SSH servers in one sidebar. Pin a host or GPU to the status bar and click its name to see full device details.
 
 ### Install in Orca
 
 Requires Orca `1.4.259` or later.
+
+Install [NVIDIA GPU Scope for Orca 1.0.0](https://github.com/ghlcode/nvidia-gpu-scope-orca/releases/tag/v1.0.0) directly from the dedicated plugin repository and review the access request in Orca.
+
+```bash
+orca plugin install ghlcode/nvidia-gpu-scope-orca@v1.0.0
+```
 
 #### Option A: Install from the Orca UI
 
@@ -120,7 +126,7 @@ orca-ide plugin install ./orca-plugin
 orca-ide plugin install ./orca-plugin --approve <fingerprint>
 ```
 
-The plugin installs as `local.nvidia-gpu-scope` with version `0.3.2`.
+The plugin installs as `local.nvidia-gpu-scope` with version `1.0.0`.
 
 Useful CLI commands (examples use `orca`; replace with `orca-ide` on Linux, or with `& "$env:LOCALAPPDATA\Programs\orca\resources\bin\orca.exe"` in Windows PowerShell if `orca` is not on `PATH`):
 
@@ -170,18 +176,10 @@ npx tsc -p .
 
 The zip must contain `orca-plugin.json` at the root of the extracted folder. Do not include the generated `.orca/` folder or `node_modules/`.
 
-PowerShell (from the repository root):
-
-```powershell
-Remove-Item -Recurse -Force .\orca-plugin\.orca -ErrorAction SilentlyContinue
-Compress-Archive -Path .\orca-plugin\* -DestinationPath .\nvidia-gpu-scope-orca-plugin-0.3.2.zip -Force
-```
-
-Git Bash / macOS / Linux (from the repository root):
+From the repository root, package the committed plugin files using PowerShell, Git Bash, macOS, or Linux.
 
 ```bash
-rm -rf orca-plugin/.orca
-zip -r nvidia-gpu-scope-orca-plugin-0.3.2.zip orca-plugin -x 'orca-plugin/.orca/*' 'orca-plugin/node_modules/*'
+git archive --format=zip --output=nvidia-gpu-scope-orca-1.0.0.zip HEAD:orca-plugin
 ```
 
 Install the result:
@@ -190,25 +188,26 @@ Install the result:
 2. Open **Settings → Plugins → Add plugin → From a folder...** and pick the extracted folder that directly contains `orca-plugin.json`.
 3. Approve the requested access (or run the OS-specific install command on the extracted folder, for example `orca plugin install "<path-to-extracted-folder>"` on macOS, `orca-ide plugin install "<path-to-extracted-folder>"` on Linux, or `& "$env:LOCALAPPDATA\Programs\orca\resources\bin\orca.exe" plugin install "<path-to-extracted-folder>"` in Windows PowerShell, then approve with the printed fingerprint).
 
-For Git/catalog distribution, commit `orca-plugin/` (or host it as its own repository), tag a version such as `v0.3.2`, and run `orca plugin release-entry ./orca-plugin` to generate the catalog release entry. Orca can install directly from a Git URL/tag or from a custom catalog.
+For Git/catalog distribution, commit `orca-plugin/` (or host it as its own repository), tag a version such as `v1.0.0`, and run `orca plugin release-entry ./orca-plugin` to generate the catalog release entry. Orca can install directly from a Git URL/tag or from a custom catalog.
 
 If you meant the **VS Code** installation package, build the `.vsix` with `npm ci && npm run check && npm run vsix` (works in Windows PowerShell, macOS, and Linux shells); the file is written to the repository root and can be installed via **Install from VSIX...**.
 
 ### Use the plugin in Orca
 
 1. Open the **GPU Scope** panel in Orca's right sidebar (or run the OS-specific CLI command, for example `orca plugin open local.nvidia-gpu-scope`, `orca-ide plugin open local.nvidia-gpu-scope` on Linux, or the full `orca.exe` path in Windows PowerShell).
-2. Orca's top status bar also shows a live synced summary including CPU, RAM, and GPU (for example `CPU 25% RAM 8/16G · GPU 24% 3.2/12G`). For a remote host the alias is prefixed (`26700 · ...`), and for multiple GPUs each card is listed separately with its own VRAM (`G0 10% 1/12G G1 85% 2/24G`) rather than summing capacities. Hover it for per-GPU utilization, VRAM, temperature, and power details plus host CPU/RAM; click it to refresh immediately. The status bar item keeps updating while the plugin is enabled, even if the panel is closed.
+2. Orca's status bar shows an icon and the pinned item’s name, defaulting to **Local host**. Hover for numeric readings or click to open the **GPU Scope** sidebar with all configured servers. Click again to switch back to compact view.
 3. The panel starts polling automatically while visible:
    - **Local project:** shows the local host's CPU/memory and NVIDIA GPU metrics; subtitle reads `Local host`.
    - **SSH target project or paired Remote Orca Server project:** automatically opens a persistent SSH session to that workspace's host and shows the remote host's GPU and CPU/memory metrics; subtitle reads `Remote <alias> · <workspace>`.
-4. Switch projects/workspaces in Orca: the panel and status bar follow the focused workspace and switch between local and remote sources automatically. The first sample after a switch may take a moment while SSH connects; the remote CPU reading updates from the second sample onward.
-5. Use the **star** button on a GPU card to pin/unpin that GPU to the top; the pin is remembered across panel runs. The status bar and panel share one poller, so they always show the same reading.
-6. Use the **refresh** button (or click the status bar item) to query immediately (it bypasses any remote retry backoff).
+4. The panel follows the focused workspace. The first sample after a switch may take a moment while SSH connects. Remote CPU usage updates from the second sample onward.
+5. Select the **star** beside a host or GPU to pin it to the top and show its name in the status bar. Select the star again to clear the pin.
+6. Use the panel's **Refresh** button to query all hosts immediately, including those waiting to reconnect.
 7. If a remote query fails, the panel and status bar show the error and keep the last successful readings when available.
 8. To change polling or paths, open **Settings → Plugins → NVIDIA GPU Scope**:
 
 | Setting | Default | Description |
 | --- | ---: | --- |
+| `monitoredServers` | Empty | One SSH destination per line. See [server configuration examples](orca-plugin/README.md#monitor-additional-servers). |
 | `refreshInterval` | `1000` | Polling interval in milliseconds (500-10000) |
 | `nvidiaSmiPath` | `nvidia-smi` | Path to `nvidia-smi` on the local Orca host |
 | `remoteNvidiaSmiPath` | `nvidia-smi` | Path to `nvidia-smi` on remote SSH hosts |

@@ -45,4 +45,33 @@ export interface GpuScopeSnapshot {
   refreshIntervalMs: number;
   timestamp: number;
   source?: ScopeSource;
+  servers?: ServerOverview;
+  pin?: StatusPin | null;
+}
+
+export type StatusPin = { hostId: string; gpuUuid?: string }
+
+export function shortGpuName(name: string): string {
+  return name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+(?=(?:RTX|GTX)\s)/i, '')
+}
+
+export function workspaceHostId(source?: ScopeSource): string {
+  return source?.kind === 'remote' && source.alias ? `ssh:${source.alias}` : 'local'
+}
+
+export interface ServerSnapshot {
+  id: string;
+  name: string;
+  address: string;
+  status: 'connecting' | 'online' | 'unavailable';
+  gpus: GpuInfo[];
+  system?: SystemStats;
+  gpuError?: string;
+  connectionError?: string;
+  lastSampleAt?: number;
+}
+
+export interface ServerOverview {
+  hosts: ServerSnapshot[];
+  configErrors: string[];
 }

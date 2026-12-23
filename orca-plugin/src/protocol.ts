@@ -4,8 +4,15 @@ import type { GpuInfo, GpuProcess, GpuScopeSnapshot, ScopeSource, SystemStats } 
 export type { GpuInfo, GpuProcess, GpuScopeSnapshot, ScopeSource, SystemStats }
 
 declare module 'orca' {
+  interface PluginPanelEvents {
+    'gpu.details': number
+  }
+
   interface PluginRequests {
     /** Returns the latest GPU and host metrics, querying nvidia-smi as needed. */
-    'gpu.snapshot': { input: { force?: boolean }; output: GpuScopeSnapshot }
+    'gpu.snapshot': {
+      input: { force?: boolean }
+      output: GpuScopeSnapshot & { detailsRequest?: number }
+    }
   }
 }

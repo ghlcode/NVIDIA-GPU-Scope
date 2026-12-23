@@ -58,6 +58,26 @@ export default defineCheck({
   'dual GPUs': {
     requests: { 'gpu.snapshot': snapshot([rtx3060, rtx4090], host) }
   },
+  'monitored servers': {
+    requests: {
+      'gpu.snapshot': {
+        ...snapshot([rtx3060], host),
+        source: { kind: 'local', label: 'Local host' },
+        servers: {
+          configErrors: [],
+          hosts: [
+            { id: 'lab', name: 'Training', address: 'ubuntu@192.0.2.10:2222', status: 'online', gpus: [rtx4090], system: host },
+            { id: 'cpu', name: 'Build', address: 'build', status: 'online', gpus: [], system: host, gpuError: 'nvidia-smi was not found on the remote host.' },
+            {
+              id: 'failed', name: 'Backup', address: 'backup', status: 'unavailable',
+              gpus: [], system: host, lastSampleAt: 1765862400000,
+              connectionError: 'SSH connection timed out.'
+            }
+          ]
+        }
+      }
+    }
+  },
   'pinned GPU': {
     requests: { 'gpu.snapshot': snapshot([rtx3060, rtx4090], host) },
     persisted: { plugin: { pinnedGpuUuid: 'GPU-4090' } }
@@ -96,12 +116,12 @@ export default defineCheck({
         }),
         source: {
           kind: 'remote' as const,
-          label: 'Remote 26700 · impro',
-          alias: '26700',
-          path: '/home/ubuntu/project/impro',
+          label: 'Remote 22222 · demo',
+          alias: '22222',
+          path: '/home/ubuntu/project/demo',
           hostId: 'ssh:ssh-target',
           workspaceId: 'ws-remote',
-          workspaceName: 'impro'
+          workspaceName: 'demo'
         }
       }
     }

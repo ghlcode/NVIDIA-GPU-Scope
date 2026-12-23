@@ -92,26 +92,22 @@ test('parseRemoteLines parses full and basic GPU rows plus system stats', () => 
   })
 })
 
-test('parseRemoteLines reports nvidia-smi driver errors with a hint', () => {
-  assert.throws(
-    () =>
-      parseRemoteLines([
-        'ERR:Failed to initialize NVML: Unknown Error',
-        'S:0 0 0 0 0',
-        'END'
-      ]),
-    (error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error)
-      return (
-        message.includes('Failed to initialize NVML: Unknown Error') &&
-        message.includes('NVIDIA driver on the remote host did not respond')
-      )
-    }
-  )
-  assert.throws(
-    () => parseRemoteLines(['S:0 0 0 0 0', 'END']),
+test('GPU errors preserve remote CPU and memory measurements', () => {
+  const sample = parseRemoteLines([
+    'ERR:Failed to initialize NVML: Unknown Error',
+    'S:25 8 1024 4096 25',
+    'END'
+  ])
+  assert.deepEqual(sample.gpus, [])
+  assert.equal(sample.system?.memoryTotalBytes, 4096)
+  assert.match(sample.gpuError ?? '', /NVIDIA driver on the remote host did not respond/)
+  assert.match(
+    parseRemoteLines(['S:0 0 0 0 0', 'END']).gpuError ?? '',
     /no GPUs on the remote host/
   )
+  const cpuOnly = parseRemoteLines(['R:No devices were found', 'S:25 8 1024 4096 25'])
+  assert.deepEqual(cpuOnly.gpus, [])
+  assert.match(cpuOnly.gpuError ?? '', /No devices were found/)
 })
 
 test('buildRemoteScript quotes the workspace path and nvidia-smi command', () => {
@@ -121,12 +117,16 @@ test('buildRemoteScript quotes the workspace path and nvidia-smi command', () =>
   assert.ok(script.includes('while IFS= read -r _request; do'))
   assert.ok(script.includes("printf 'END\\n'"))
 
-  const args = buildSshArgs('26700', script)
+  const args = buildSshArgs({ alias: '22222' }, script)
   assert.equal(args[0], '-T')
   assert.ok(args.includes('-oBatchMode=yes'))
   assert.ok(args.includes('-oStrictHostKeyChecking=yes'))
-  assert.equal(args[args.length - 2], '26700')
+  assert.equal(args[args.length - 2], '22222')
   assert.ok(args[args.length - 1].startsWith("sh -c '"))
+  const serverScript = buildRemoteScript(undefined, 'nvidia-smi')
+  assert.ok(!serverScript.includes('test -d'))
+  const serverArgs = buildSshArgs({ alias: '2001:db8::1', user: 'ubuntu', port: 2222 }, serverScript)
+  assert.deepEqual(serverArgs.slice(-7, -1), ['-l', 'ubuntu', '-p', '2222', '--', '2001:db8::1'])
 })
 
 test('matchSshAlias requires a unique valid OpenSSH alias', () => {
@@ -134,11 +134,11 @@ test('matchSshAlias requires a unique valid OpenSSH alias', () => {
     matchSshAlias(
       [
         { kind: 'local', id: 'local', name: 'this machine' },
-        { kind: 'ssh', id: 'ssh-1', name: '26700' }
+        { kind: 'ssh', id: 'ssh-1', name: '22222' }
       ],
       'ssh-1'
     ),
-    '26700'
+    '22222'
   )
   assert.throws(
     () => matchSshAlias([{ kind: 'ssh', id: 'ssh-1', name: 'bad name' }], 'ssh-1'),
@@ -148,8 +148,8 @@ test('matchSshAlias requires a unique valid OpenSSH alias', () => {
     () =>
       matchSshAlias(
         [
-          { kind: 'ssh', id: 'ssh-1', name: '26700' },
-          { kind: 'ssh', id: 'ssh-2', name: '26700' }
+          { kind: 'ssh', id: 'ssh-1', name: '22222' },
+          { kind: 'ssh', id: 'ssh-2', name: '22222' }
         ],
         'ssh-1'
       ),
@@ -157,8 +157,8 @@ test('matchSshAlias requires a unique valid OpenSSH alias', () => {
   )
   assert.throws(() => matchSshAlias([], 'ssh-1'), /unique Orca SSH target alias/)
   assert.equal(
-    parseSshHostname('user ubuntu\nhostname 10.75.113.232\nport 26700\n'),
-    '10.75.113.232'
+    parseSshHostname('user ubuntu\nhostname 192.0.2.42\nport 22222\n'),
+    '192.0.2.42'
   )
 })
 
@@ -262,7 +262,7 @@ test('resolveWorkspaceTarget resolves an SSH workspace target alias', async () =
 
 test('resolveWorkspaceTarget finds a paired Orca server workspace over its SSH deployment', async () => {
   const host = fakeHost({ 'workspace.list': { workspaces: [] } })
-  const workspaceId = 'repo-1::/home/ubuntu/project/impro'
+  const workspaceId = 'repo-1::/home/ubuntu/project/demo'
   const cli: CliRunner = async (args) => {
     if (args[0] === 'environment' && args[1] === 'list') {
       return {
@@ -283,7 +283,7 @@ test('resolveWorkspaceTarget finds a paired Orca server workspace over its SSH d
             {
               id: workspaceId,
               hostId: 'local',
-              path: '/home/ubuntu/project/impro',
+              path: '/home/ubuntu/project/demo',
               identity: { key: 'wt2:local:abc' }
             }
           ]
@@ -292,19 +292,19 @@ test('resolveWorkspaceTarget finds a paired Orca server workspace over its SSH d
       return { worktrees: [] }
     }
     if (args[0] === 'host' && args[1] === 'list') {
-      return { hosts: [{ kind: 'ssh', id: 'ssh-target-1', name: '26700' }] }
+      return { hosts: [{ kind: 'ssh', id: 'ssh-target-1', name: '22222' }] }
     }
     throw new Error(`unexpected CLI ${args.join(' ')}`)
   }
 
   const target = await resolveWorkspaceTarget(host, workspaceId, undefined, {
     runCli: cli,
-    runCommand: async () => 'user ubuntu\nhostname 10.75.113.232\nport 26700\n'
+    runCommand: async () => 'user ubuntu\nhostname 192.0.2.42\nport 22222\n'
   })
   assert.deepEqual(target, {
     kind: 'remote',
-    alias: '26700',
-    path: '/home/ubuntu/project/impro',
+    alias: '22222',
+    path: '/home/ubuntu/project/demo',
     hostId: 'ssh:ssh-target-1'
   })
 })
@@ -334,9 +334,9 @@ test('resolveWorkspaceTarget rejects unknown or misconfigured remote hosts', asy
     () =>
       resolveWorkspaceTarget(sshHost, 'w-ssh', undefined, {
         runCli: async () => ({
-          hosts: [{ kind: 'ssh', id: 'ssh-target-1', name: '26700' }]
+          hosts: [{ kind: 'ssh', id: 'ssh-target-1', name: '22222' }]
         }),
-        runCommand: async () => 'hostname 26700\n'
+        runCommand: async () => 'hostname 22222\n'
       }),
     /does not map to a distinct HostName/
   )
@@ -344,7 +344,7 @@ test('resolveWorkspaceTarget rejects unknown or misconfigured remote hosts', asy
     () =>
       resolveWorkspaceTarget(sshHost, 'w-ssh', undefined, {
         runCli: async () => ({
-          hosts: [{ kind: 'ssh', id: 'ssh-target-1', name: '26700' }]
+          hosts: [{ kind: 'ssh', id: 'ssh-target-1', name: '22222' }]
         }),
         runCommand: async () => {
           throw new Error('ssh missing')
@@ -405,8 +405,8 @@ test('ScopeMonitor follows workspace switches between local and remote hosts', a
       workspaceId === 'w-remote'
         ? {
             kind: 'remote' as const,
-            alias: '26700',
-            path: '/home/ubuntu/project/impro',
+            alias: '22222',
+            path: '/home/ubuntu/project/demo',
             hostId: 'ssh:t1'
           }
         : { kind: 'local' as const },
@@ -424,20 +424,20 @@ test('ScopeMonitor follows workspace switches between local and remote hosts', a
   assert.equal(local.gpus[0].uuid, 'GPU-local')
   assert.equal(samplers.length, 0)
 
-  context = { workspaceId: 'w-remote', displayName: 'impro' }
+  context = { workspaceId: 'w-remote', displayName: 'demo' }
   const remote = await monitor.snapshot()
   assert.equal(samplers.length, 1)
   assert.deepEqual(samplers[0].target, {
-    alias: '26700',
-    path: '/home/ubuntu/project/impro'
+    alias: '22222',
+    path: '/home/ubuntu/project/demo'
   })
   assert.equal(samplers[0].smiCommand, '/usr/bin/nvidia-smi')
   assert.equal(samplers[0].timeoutMs, 5000)
   assert.equal(remote.gpus[0].uuid, 'GPU-remote')
   assert.deepEqual(remote.system, remoteSystem)
   assert.equal(remote.source?.kind, 'remote')
-  assert.equal(remote.source?.label, 'Remote 26700 · impro')
-  assert.equal(remote.source?.alias, '26700')
+  assert.equal(remote.source?.label, 'Remote 22222 · demo')
+  assert.equal(remote.source?.alias, '22222')
 
   await monitor.snapshot()
   assert.equal(samplers.length, 1)
@@ -478,7 +478,7 @@ test('ScopeMonitor reports workspace resolution errors and retries with backoff'
   let spyNow = 5000
   const monitor = new ScopeMonitor({
     host: fakeHost({
-      'workspace.readContext': () => ({ workspaceId: 'w-remote', displayName: 'impro' })
+      'workspace.readContext': () => ({ workspaceId: 'w-remote', displayName: 'demo' })
     }),
     readSettings: async () => ({}),
     localSnapshot: async () => ({

@@ -2,6 +2,12 @@
 
 All notable changes to NVIDIA GPU Scope are documented in this file.
 
+## Orca Plugin 1.0.0
+
+- Added **Monitored servers** to track multiple SSH hosts alongside the current workspace. Each host refreshes independently.
+- Added host and GPU pinning. The status bar shows an icon and the pinned name, defaulting to **Local host**.
+- Made the status bar open device details with native usage bars, clock speeds, and driver versions. Click again to return to the compact view.
+
 ## Orca Plugin 0.3.2
 
 - Made Orca CLI discovery cross-platform for remote workspace resolution: bundled `orca.exe` or `orca` on Windows, `orca` on macOS, and `orca`/`orca-ide` on Linux, with `ORCA_CLI_COMMAND` as an override.
